@@ -11,12 +11,22 @@ logged with timestamp, method, endpoint, and outcome.
 import json
 import logging
 import os
+import random
+import time
 from pathlib import Path
 
 import msal
 import requests
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "config.json"
+
+# Status codes worth retrying: 429 = Graph is throttling us; 503/504 = the
+# service is temporarily unavailable or timed out. Anything else (400, 403,
+# 404, ...) is a real error that retrying won't fix, so it fails immediately.
+RETRYABLE_STATUS_CODES = {429, 503, 504}
+DEFAULT_MAX_RETRIES = 5
+DEFAULT_BACKOFF_BASE_SECONDS = 1.0
+MAX_BACKOFF_SECONDS = 60.0
 
 
 def load_config() -> dict:
@@ -81,6 +91,30 @@ class GraphClient:
         self.dry_run = dry_run
         self._token = None
 
+        self.max_retries = int(self.config.get("maxRetries", DEFAULT_MAX_RETRIES))
+        self.backoff_base = float(
+            self.config.get("backoffBaseSeconds", DEFAULT_BACKOFF_BASE_SECONDS)
+        )
+
+    def _retry_delay(self, response: requests.Response, attempt: int) -> float:
+        """How long to wait before retry number `attempt` (0-based).
+
+        If Graph sent a Retry-After header, honor it exactly: that's the
+        server telling us when it will accept requests again. Otherwise use
+        exponential backoff (1s, 2s, 4s, 8s, ...) plus random jitter so that
+        several scripts throttled at the same moment don't all retry in sync.
+        """
+        retry_after = response.headers.get("Retry-After")
+        if retry_after is not None:
+            try:
+                return min(float(retry_after), MAX_BACKOFF_SECONDS)
+            except ValueError:
+                pass  # header was an HTTP date or garbage; fall back to backoff
+
+        delay = self.backoff_base * (2 ** attempt)
+        jitter = random.uniform(0, self.backoff_base)
+        return min(delay + jitter, MAX_BACKOFF_SECONDS)
+
     def _get_token(self) -> str:
         if self._token:
             return self._token
@@ -114,7 +148,19 @@ class GraphClient:
         headers["Authorization"] = f"Bearer {self._get_token()}"
         headers.setdefault("Content-Type", "application/json")
 
-        response = requests.request(method, url, headers=headers, **kwargs)
+        for attempt in range(self.max_retries + 1):
+            response = requests.request(method, url, headers=headers, **kwargs)
+
+            if response.status_code not in RETRYABLE_STATUS_CODES or attempt == self.max_retries:
+                break
+
+            delay = self._retry_delay(response, attempt)
+            self.logger.warning(
+                "%s %s -> %s (RETRY %d/%d in %.1fs)",
+                method.upper(), endpoint, response.status_code,
+                attempt + 1, self.max_retries, delay,
+            )
+            time.sleep(delay)
 
         outcome = "SUCCESS" if response.ok else "FAILED"
         self.logger.info(
