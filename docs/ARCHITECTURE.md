@@ -24,7 +24,11 @@ and when" from the log alone.
 ## Design decisions / open questions (fill in as you build)
 
 - [ ] Idempotency: what happens if onboarding runs twice for the same user?
-- [ ] Error handling: retry policy for transient Graph API throttling (429s)?
+- [x] Error handling: retry policy for transient Graph API throttling (2026-12-08).
+      Python: `GraphClient.request()` retries 429/503/504 with exponential backoff
+      plus jitter, honoring `Retry-After` (covered by `tests/test_graph_client_retry.py`).
+      PowerShell: the Graph SDK has its own retry handler; `Set-GraphRetryPolicy` raises
+      its limits from config (`maxRetries`, `retryDelaySeconds`) via `Set-MgRequestContext`.
 - [ ] Secrets: client secret in config.json works for a dev tenant demo — note
       in the README that production would use a certificate or managed identity + Key Vault.
 - [x] Testing: `--dry-run` flag added to the Python scripts (2026-07-25) — `GraphClient.request()`

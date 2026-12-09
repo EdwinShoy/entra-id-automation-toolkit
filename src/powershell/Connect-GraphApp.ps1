@@ -21,7 +21,37 @@ function Connect-GraphApp {
 
     Connect-MgGraph -TenantId $config.tenantId -ClientSecretCredential $credential -NoWelcome
 
+    Set-GraphRetryPolicy -Config $config
+
     return $config
+}
+
+function Set-GraphRetryPolicy {
+    <#
+    .SYNOPSIS
+        Configures the Graph SDK's built-in retry handler from config.json.
+
+    .DESCRIPTION
+        Unlike the Python client, the Microsoft Graph PowerShell SDK already
+        retries 429/503/504 responses itself (honoring Retry-After). Its
+        defaults are 3 retries with a 3-second delay, which can run out
+        during bulk onboarding. This raises them to match the Python side.
+
+        Config keys (both optional):
+          maxRetries         shared with the Python client; the SDK caps it at 10
+          retryDelaySeconds  base delay between retries; the SDK caps it at 180
+    #>
+    param([Parameter(Mandatory)] $Config)
+
+    $maxRetries = if ($null -ne $Config.maxRetries) { [int]$Config.maxRetries } else { 5 }
+    $retryDelay = if ($null -ne $Config.retryDelaySeconds) { [int]$Config.retryDelaySeconds } else { 3 }
+
+    # Clamp to the SDK's allowed ranges instead of letting it throw on bad config.
+    $maxRetries = [Math]::Min([Math]::Max($maxRetries, 0), 10)
+    $retryDelay = [Math]::Min([Math]::Max($retryDelay, 1), 180)
+
+    Set-MgRequestContext -MaxRetry $maxRetries -RetryDelay $retryDelay | Out-Null
+    Write-Verbose "Graph retry policy: up to $maxRetries retries, $retryDelay s base delay"
 }
 
 function Write-AuditLog {

@@ -7,5 +7,8 @@
     "Engineering": ["GROUP_OBJECT_ID_ENGINEERING"],
     "Sales": ["GROUP_OBJECT_ID_SALES"]
   },
-  "logFilePath": "../logs/audit.log"
+  "logFilePath": "../logs/audit.log",
+  "maxRetries": 5,
+  "backoffBaseSeconds": 1.0,
+  "retryDelaySeconds": 3
 }
